@@ -306,6 +306,41 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, {"file": rel, "lines": [l.rstrip("\n") for l in lines]})
             return
 
+        if path == "/api/stt/listen":
+            """One-shot speech-to-text via termux-speech-to-text."""
+            try:
+                out = subprocess.check_output(
+                    ["termux-speech-to-text"],
+                    stderr=subprocess.DEVNULL, text=True, timeout=10,
+                )
+                text = out.strip()
+                self._send_json(200, {"ok": True, "text": text})
+            except subprocess.TimeoutExpired:
+                self._send_json(504, {"error": "speech-to-text timed out"})
+            except (OSError, subprocess.CalledProcessError) as e:
+                self._send_json(500, {"error": str(e)})
+            return
+
+        if path == "/api/termux-api/check":
+            """Check which termux-api commands are available."""
+            cmds = [
+                "termux-tts-speak",
+                "termux-speech-to-text",
+                "termux-battery-status",
+                "termux-wifi-connectioninfo",
+                "termux-location",
+                "termux-vibrate",
+                "termux-toast",
+                "termux-notification",
+            ]
+            available = {}
+            for c in cmds:
+                available[c] = bool(subprocess.run(
+                    ["which", c], capture_output=True, text=True
+                ).returncode == 0)
+            self._send_json(200, {"available": available})
+            return
+
         if path.startswith("/files/"):
             rel = unquote(path[len("/files/"):])
             fpath = os.path.abspath(os.path.join(ROOT, rel)) if rel else ROOT
@@ -322,6 +357,95 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._send_json(404, {"error": "not found"})
             return
+
+    def do_POST(self):
+        """POST endpoints for input automation and voice control."""
+        parsed = urlparse(self.path)
+        path = parsed.path
+
+        # Read JSON body
+        content_length = int(self.headers.get("Content-Length", 0))
+        body = self.rfile.read(content_length) if content_length else b""
+        try:
+            data = json.loads(body.decode("utf-8")) if body else {}
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            data = {}
+
+        if path == "/api/input/tap":
+            x = data.get("x")
+            y = data.get("y")
+            if x is None or y is None:
+                self._send_json(400, {"error": "x and y required"})
+                return
+            try:
+                subprocess.run(
+                    ["input", "tap", str(int(x)), str(int(y))],
+                    check=True, capture_output=True, text=True,
+                )
+                self._send_json(200, {"ok": True, "action": "tap", "x": x, "y": y})
+            except (subprocess.CalledProcessError, OSError) as e:
+                self._send_json(500, {"error": str(e)})
+            return
+
+        if path == "/api/input/text":
+            text = data.get("text", "")
+            try:
+                subprocess.run(
+                    ["input", "text", str(text)],
+                    check=True, capture_output=True, text=True,
+                )
+                self._send_json(200, {"ok": True, "action": "type", "text": text})
+            except (subprocess.CalledProcessError, OSError) as e:
+                self._send_json(500, {"error": str(e)})
+            return
+
+        if path == "/api/input/keyevent":
+            keycode = data.get("keycode")
+            if keycode is None:
+                self._send_json(400, {"error": "keycode required"})
+                return
+            try:
+                subprocess.run(
+                    ["input", "keyevent", str(int(keycode))],
+                    check=True, capture_output=True, text=True,
+                )
+                self._send_json(200, {"ok": True, "action": "keyevent", "keycode": keycode})
+            except (subprocess.CalledProcessError, OSError) as e:
+                self._send_json(500, {"error": str(e)})
+            return
+
+        if path == "/api/app/launch":
+            package = data.get("package")
+            activity = data.get("activity")
+            if not package:
+                self._send_json(400, {"error": "package required"})
+                return
+            cmd = ["am", "start", "-n", package]
+            if activity:
+                cmd = ["am", "start", "-n", f"{package}/{activity}"]
+            try:
+                subprocess.run(cmd, check=True, capture_output=True, text=True)
+                self._send_json(200, {"ok": True, "action": "launch", "package": package, "activity": activity})
+            except (subprocess.CalledProcessError, OSError) as e:
+                self._send_json(500, {"error": str(e)})
+            return
+
+        if path == "/api/tts/speak":
+            text = data.get("text", "")
+            if not text:
+                self._send_json(400, {"error": "text required"})
+                return
+            try:
+                subprocess.run(
+                    ["termux-tts-speak", str(text)],
+                    check=True, capture_output=True, text=True,
+                )
+                self._send_json(200, {"ok": True, "action": "speak", "text": text})
+            except (subprocess.CalledProcessError, OSError) as e:
+                self._send_json(500, {"error": str(e)})
+            return
+
+        self._send_json(404, {"error": "not found"})
 
 
 # ──────────────────────────────────────────────────────────────────────
